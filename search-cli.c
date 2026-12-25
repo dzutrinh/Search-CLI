@@ -36,7 +36,8 @@ static void app_help(void) {
 	printf("  -g, --gradient <name>  Color gradient preset (rainbow, viridis, plasma, inferno, ...)\n");
 	printf("      --truecolor        Smooth 24-bit gradients (default when COLORTERM=truecolor)\n");
 	printf("      --256              Use the 256-color palette\n");
-	printf("      --no-color         Plain output (also when NO_COLOR is set)\n\n");
+	printf("      --no-color         Plain output (also when NO_COLOR is set, or when the output goes\n");
+	printf("                         to a file or pipe without --truecolor or --256)\n\n");
 	printf("Inside the app type /help. Requests can also be piped in, one per line:\n");
 	printf("  printf '/data uniform\\n/compare\\n' | search-cli\n\n");
 	printf("ARRAY SEARCHES:\n  linear, binary, leftmost, jump, interpolation, exponential, fibonacci, ternary\n\n");
@@ -72,8 +73,8 @@ static void app_params(int argc, char ** argv) {
 		else if (!strcmp(argv[i], "-s") || !strcmp(argv[i], "--speed")) g_speed = (int)number_arg(argc, argv, i++, 10, 5000);
 		else if (!strcmp(argv[i], "--seed")) rng_seed((unsigned long long)number_arg(argc, argv, i++, 0, 2147483647L));
 		else if (!strcmp(argv[i], "--no-color")) g_color = false;
-		else if (!strcmp(argv[i], "--truecolor")) { g_truecolor = true; grad_build(); }
-		else if (!strcmp(argv[i], "--256")) { g_truecolor = false; grad_build(); }
+		else if (!strcmp(argv[i], "--truecolor")) { g_truecolor = g_force_color = true; grad_build(); }
+		else if (!strcmp(argv[i], "--256")) { g_truecolor = false; g_force_color = true; grad_build(); }
 		else if (!strcmp(argv[i], "-g") || !strcmp(argv[i], "--gradient")) {
 			int p = i + 1 < argc ? grad_find(argv[i + 1]) : -1;
 			if (p < 0) {

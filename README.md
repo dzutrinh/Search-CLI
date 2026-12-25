@@ -78,7 +78,7 @@ when the window is smaller than 60×22 or when requests are piped in.
 | `/algos`                      | List every algorithm |
 | `/use <algo>`                 | Pick the current array or path algorithm |
 | `/data [kind] [n]`            | Make an array: `sorted`, `uniform`, `skewed`, `dups`, `random` |
-| `/data v1 v2 …`               | Search your own values |
+| `/data v1 v2 …`               | Search your own values, -9999 to 9999, up to 64 or as many as fit the window |
 | `/sort`                       | Sort the current array |
 | `/grid [kind] [WxH]`          | Make a grid: `maze`, `open`, `mud`, `empty` |
 | `/path [algo]`                | Run a path search on the grid |
@@ -123,7 +123,8 @@ OPTIONS:
   -g, --gradient <name>  Color gradient preset (rainbow, viridis, plasma, inferno, ...)
       --truecolor        Smooth 24-bit gradients (default when COLORTERM=truecolor)
       --256              Use the 256-color palette
-      --no-color         Plain output (also when NO_COLOR is set)
+      --no-color         Plain output (also when NO_COLOR is set, or when the output goes
+                         to a file or pipe without --truecolor or --256)
 ```
 
 Requests can be piped in, one per line; the app then prints each result without
@@ -131,6 +132,8 @@ animating:
 ```bash
 printf '/data uniform\n/compare\n/explain interpolation\n' | ./search-cli --seed 1
 ```
+Output sent to a file or another program is plain text; add `--256` or `--truecolor`
+to keep the colors.
 
 ## Testing
 ```bash
@@ -148,6 +151,9 @@ make test
   relaxation)
 * every frame fits the window at 50 to 200 columns, and every command and plain
   request answers without errors
+* plain requests run the right search on the right data, also when it is spelled out
+  (`breadth first search`); a refused command changes nothing; screen updates leave
+  exactly the new lines
 
 The random inputs use a seed printed at the top of the report; pass it back to
 reproduce a run:
@@ -178,9 +184,8 @@ on demand, which is what makes stepping backwards possible.
 ![Gradient presets](screens/search-cli-3-gradients.png "The 17 gradient presets in 24-bit color")
 
 ## Notes
-Tested on macOS (Apple Clang 21). Linux should work as is (`-lm` is in the makefile).
-The Windows code path (console VT mode, `_getch` input) follows Sort-CLI but has not
-been tested yet.
+Tested on macOS (Apple Clang 21) and in the Windows 11 console (GCC 16, MinGW-w64).
+Linux should work as is (`-lm` is in the makefile).
 
 **Requirements:**
 * macOS or Linux with a UTF-8, 256-color terminal

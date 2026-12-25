@@ -19,6 +19,7 @@ static bool g_quit = false;
 
 /* input line, menu, history */
 #define INPUT_MAX	400
+#define MAX_ARGS	(INPUT_MAX / 2 + 1)		/* a full line of one-letter words */
 #define HIST_MAX	100
 static char g_in[INPUT_MAX + 1];
 static int g_len = 0, g_cur = 0, g_sel = 0;
@@ -72,9 +73,14 @@ static int find_palg(const char * s) {
 	return hit;
 }
 
+static int name_index(const char * w, const char * const * names, int n) {
+	for (int i = 0; i < n; i++) if (!strcmp(w, names[i])) return i;
+	return -1;
+}
+
 static int find_name(const char * s, const char * const * names, int n) {
-	for (int i = 0; i < n; i++) if (!strcmp(s, names[i])) return i;
-	int hit = -1;
+	int hit = name_index(s, names, n);
+	if (hit >= 0) return hit;
 	for (int i = 0; i < n; i++)
 		if (has_prefix(names[i], s)) { if (hit >= 0) return -1; hit = i; }
 	return hit;
@@ -85,6 +91,22 @@ static bool parse_int(const char * s, int * v) {
 	long x = strtol(s, &end, 10);
 	if (end == s || *end || x < -9999 || x > 9999) return false;
 	*v = (int)x;
+	return true;
+}
+
+/* a whole number of any size, to tell "out of range" from "not a number" */
+static bool is_number(const char * s) {
+	if (*s == '-' || *s == '+') s++;
+	return *s && strspn(s, "0123456789") == strlen(s);
+}
+
+/* the same range as --seed */
+static bool parse_seed(const char * s, unsigned long * seed) {
+	char * end;
+	errno = 0;
+	long x = strtol(s, &end, 10);
+	if (end == s || *end || errno || x < 0 || x > 2147483647L) return false;
+	*seed = (unsigned long)x;
 	return true;
 }
 
@@ -254,7 +276,9 @@ static void cmd_help(int argc, char ** argv) {
 	for (int i = 0; i < NCMDS; i++) {
 		SB c = {0};
 		sb_printf(&c, "%s %s", CMDS[i].name, CMDS[i].args);
-		sb_printf(&b, "    %s%-30s%s%s", fg(C_CODE), sb_str(&c), fg(C_MUTED), CMDS[i].desc);
+		sb_printf(&b, "    %s", fg(C_CODE));
+		sb_cell(&b, sb_str(&c), 30);
+		sb_printf(&b, "%s%s", fg(C_MUTED), CMDS[i].desc);
 		lines_take(&L, &b);
 		sb_free(&c);
 	}
@@ -383,16 +407,18 @@ static void compare_target(int t) {
 }
 
 static void compare_all(void) {
+	enum { MAX_MISS = 300 };
 	int mn, mx, nhit = 0, nmiss = 0;
-	int vals[MAX_N], miss[300];
+	int vals[MAX_N], miss[MAX_MISS];
 	arr_minmax(&g_arr, &mn, &mx);
 	for (int i = 0; i < g_arr.n; i++) {		/* distinct present values */
 		bool dup = false;
 		for (int j = 0; j < nhit; j++) if (vals[j] == g_arr.a[i]) dup = true;
 		if (!dup) vals[nhit++] = g_arr.a[i];
 	}
-	for (int v = mn - 1; v <= mx + 1 && nmiss < 300; v++)
-		if (!arr_contains(&g_arr, v)) miss[nmiss++] = v;
+	int absent = mx - mn + 3 - nhit, step = (absent + MAX_MISS - 1) / MAX_MISS, seen = 0;
+	for (int v = mn - 1; v <= mx + 1; v++)	/* all absent values, or evenly spread ones when there are many */
+		if (!arr_contains(&g_arr, v) && seen++ % step == 0) miss[nmiss++] = v;
 	bool sorted = arr_sorted(&g_arr);
 	double havg[NSALGS], mavg[NSALGS], top = 0;
 	int worst[NSALGS], skipped = 0;
@@ -434,7 +460,7 @@ static void compare_all(void) {
 	say_raw(&L);
 	lines_free(&L);
 	sb_free(&b);
-	say_more("%d present values and %d absent ones between %d and %d.%s", nhit, nmiss, mn - 1, mx + 1,
+	say_more("%d present values and %s%d absent ones between %d and %d.%s", nhit, step > 1 ? "a sample of " : "", nmiss, mn - 1, mx + 1,
 	         skipped ? " Algorithms that need sorted data were skipped." : "");
 }
 
@@ -460,7 +486,7 @@ static void compare_paths(void) {
 			sb_printf(&b, "    %s%-26s %s%6d %s%6d %s%9d  ", fg(C_TEXT), PALGS[i].name, fg(C_MUTED), moves[i],
 			          fg(cost[i] == best ? C_OK : C_MUTED), cost[i], fg(C_MUTED), exp[i]);
 		else
-			sb_printf(&b, "    %s%-26s %s%6s %6s %9d  ", fg(C_TEXT), PALGS[i].name, fg(C_MUTED), "—", "—", exp[i]);
+			sb_printf(&b, "    %s%-26s %s     —      — %9d  ", fg(C_TEXT), PALGS[i].name, fg(C_MUTED), exp[i]);
 		bar(&b, exp[i], top, 24, C_ACCENT);
 		lines_take(&L, &b);
 	}
@@ -522,17 +548,14 @@ static void cmd_data(int argc, char ** argv) {
 	for (int i = 0; i < argc; i++) if (!parse_int(argv[i], &v)) all_ints = false;
 	if (all_ints && argc >= 2) {						/* your own values */
 		ARRAY A = { {0}, 0, D_CUSTOM };
-		for (int i = 0; i < argc && A.n < MAX_N; i++) {
-			parse_int(argv[i], &v);
-			if (v < -999) v = -999;
-			if (v > 999) v = 999;
-			A.a[A.n++] = v;
-		}
+		for (int i = 0; i < argc && A.n < MAX_N; i++) parse_int(argv[i], &A.a[A.n++]);
 		int maxn = (g_cols - 4) / arr_cell_width(&A);
-		if (A.n > maxn) A.n = maxn;
+		if (A.n > maxn) A.n = maxn > 1 ? maxn : 1;
 		g_arr = A;
 		say(C_OK, "Loaded %d values of your own, %s.", g_arr.n, arr_sorted(&g_arr) ? "sorted" : "not sorted");
 		show_array();
+		if (argc > g_arr.n) say_more("Kept the first %d of your %d values: %s.", g_arr.n, argc,
+		                             g_arr.n == MAX_N ? "the array holds no more" : "no more fit the window");
 		if (!arr_sorted(&g_arr)) say_more("Only linear search works on unsorted data. `/sort` sorts it.");
 		return;
 	}
@@ -540,7 +563,10 @@ static void cmd_data(int argc, char ** argv) {
 		int k;
 		if (parse_int(argv[i], &v)) n = v;
 		else if ((k = find_name(argv[i], DATA_NAMES, D_KINDS - 1)) >= 0) kind = k;
-		else {
+		else if (is_number(argv[i])) {
+			say(C_ERR, "`%s` is out of range: numbers go from -9999 to 9999.", argv[i]);
+			return;
+		} else {
 			say(C_ERR, "Unknown data kind `%s`. Try sorted, uniform, skewed, dups or random.", argv[i]);
 			return;
 		}
@@ -708,10 +734,10 @@ static void cmd_color(int argc, char ** argv) {
 }
 
 static void cmd_seed(int argc, char ** argv) {
-	int v;
-	if (argc < 1 || !parse_int(argv[0], &v)) { say(C_ERR, "Usage: `/seed 42`."); return; }
-	rng_seed((unsigned long long)(v < 0 ? -v : v));
-	say(C_OK, "Seed set to %d. The next `/data`, `/grid` and random targets are reproducible.", v);
+	unsigned long seed;
+	if (argc < 1 || !parse_seed(argv[0], &seed)) { say(C_ERR, "Usage: `/seed 42` (0 to 2147483647)."); return; }
+	rng_seed(seed);
+	say(C_OK, "Seed set to %lu. The next `/data`, `/grid` and random targets are reproducible.", seed);
 }
 
 static void cmd_pet(int argc, char ** argv) {
@@ -740,72 +766,125 @@ static void cmd_exit(int argc, char ** argv) {
 }
 
 /*---- PLAIN-LANGUAGE REQUESTS -------------*/
+/* words that say nothing about a request, looked up before abbreviations */
+static const char * FILLER =
+	" a about again algorithm algorithms all an and any are array at be by can could data do does element elements find"
+	" for from get give go has have i in into is it item items its just let like list look make me my need now number"
+	" numbers of on one or our please run search searches searching see set should show some target that the them then"
+	" there these this to try up use using value values want watch we will with would you your ";
+
+typedef struct { char w[48]; bool comma; } ASKWORD;
+
+/* one word of a request: lower case, no quotes, brackets, punctuation or 's */
+static ASKWORD word_of(const char * s) {
+	ASKWORD o = { "", false };
+	lower(o.w, s + strspn(s, "(\"'"), sizeof o.w);
+	size_t n = strlen(o.w);
+	while (n && strchr(",.?!:;)\"'", o.w[n - 1])) { o.comma = o.comma || o.w[n - 1] == ','; o.w[--n] = 0; }
+	if (n > 2 && !strcmp(o.w + n - 2, "'s")) o.w[n - 2] = 0;
+	return o;
+}
+
+/* exact key or alias of an array search (sets *ai) or a path search (sets *pi) */
+static bool named(const char * w, int * ai, int * pi) {
+	for (int i = 0; i < NSALGS; i++)
+		if (!strcmp(w, SALGS[i].key) || word_in(SALGS[i].aliases, w)) { *ai = i; return true; }
+	for (int i = 0; i < NPALGS; i++)
+		if (!strcmp(w, PALGS[i].key) || word_in(PALGS[i].aliases, w)) { *pi = i; return true; }
+	return false;
+}
+
+/* A search spelled in several words: in "breadth first search", "first" does not
+   mean leftmost. Joins up to 3 words from w on into a key or alias, skipping
+   "search"; returns how many words that took, 0 for none. */
+static int long_name(const ASKWORD * w, int n, int * ai, int * pi) {
+	char all[150] = "";
+	int used = 0, parts = 0;
+	for (int i = 0; i < n && parts < 3; i++) {
+		if (strcmp(w[i].w, "search")) {
+			char * e = all + strlen(all);
+			for (const char * c = w[i].w; *c; c++) if (*c != '-') *e++ = *c;
+			*e = 0;
+			if (++parts > 1 && named(all, ai, pi)) used = i + 1;
+		}
+		if (w[i].comma) break;
+	}
+	return used;
+}
+
 static void natural(int argc, char ** argv) {
-	int ai = -1, pi = -1, t = 0, gk = -1, dk = -1;
-	bool has_t = false, compare = false, explain = false, path = false, help = false, quit = false;
-	for (int i = 0; i < argc; i++) {
-		char w[48];
-		int v, k;
-		lower(w, argv[i], sizeof w);
-		size_t n = strlen(w);
-		while (n && strchr(",.?!:;", w[n - 1])) w[--n] = 0;
-		if (!n) continue;
-		if (parse_int(w, &v)) { t = v; has_t = true; }
-		else if (!strcmp(w, "compare") || !strcmp(w, "vs") || !strcmp(w, "race")) compare = true;
-		else if (!strcmp(w, "explain") || !strcmp(w, "how") || !strcmp(w, "what") || !strcmp(w, "why") || !strcmp(w, "describe")) explain = true;
-		else if (!strcmp(w, "help") || !strcmp(w, "commands")) help = true;
-		else if (!strcmp(w, "exit") || !strcmp(w, "quit") || !strcmp(w, "bye")) quit = true;
-		else if (!strcmp(w, "path") || !strcmp(w, "paths") || !strcmp(w, "grid") || !strcmp(w, "pathfinding")) path = true;
-		else if ((k = find_salg(w)) >= 0) ai = k;
-		else if ((k = find_palg(w)) >= 0) pi = k;
-		else if ((k = find_name(w, GRID_NAMES, G_KINDS)) >= 0 && n >= 3) gk = k;
-		else if ((k = find_name(w, DATA_NAMES, D_KINDS - 1)) >= 0 && n >= 4) dk = k;
+	static ASKWORD ws[MAX_ARGS];
+	enum { OTHER, ALGO, KIND };
+	int n = 0, ai = -1, pi = -1, t = 0, count = 0, gk = -1, dk = -1, last = OTHER;
+	bool has_t = false, sized = false, compare = false, explain = false, path = false, help = false, quit = false, sort = false;
+	for (int i = 0; i < argc; i++) { ws[n] = word_of(argv[i]); if (ws[n].w[0]) n++; }
+	for (int i = 0; i < n; i++) {
+		const char * w = ws[i].w, * next = i + 1 < n ? ws[i + 1].w : "";
+		int v, k, used = long_name(ws + i, n - i, &ai, &pi), was = last;
+		last = OTHER;
+		if (used) { i += used - 1; last = ALGO; }
+		else if (parse_int(w, &v)) {			/* "skewed 30" and "30 values" say how many, "binary 42" and "find 42" what to find */
+			if (was == KIND || (was != ALGO && (word_in(" values numbers elements items ", next) || name_index(next, DATA_NAMES, D_KINDS - 1) >= 0))) {
+				count = v; sized = true;
+			} else { t = v; has_t = true; }
+		}
+		else if (word_in(" compare vs race ", w)) compare = true;
+		else if (word_in(" explain how what why describe ", w)) explain = true;
+		else if (word_in(" help commands ", w)) help = true;
+		else if (word_in(" exit quit bye ", w)) quit = true;
+		else if (word_in(" path paths grid pathfinding ", w)) path = true;
+		else if (!strcmp(w, "sort")) sort = true;
+		else if (!strcmp(w, "random") && word_in(" target value number element item ", next)) continue;	/* any target will do */
+		else if ((k = name_index(w, DATA_NAMES, D_KINDS - 1)) >= 0) { dk = k; last = KIND; }
+		else if ((k = name_index(w, GRID_NAMES, G_KINDS)) >= 0) gk = k;
+		else if (named(w, &ai, &pi)) last = ALGO;
+		else if (word_in(FILLER, w)) last = !strcmp(w, "of") ? KIND : word_in(" algorithm array data list search ", w) ? was : OTHER;
+		else if ((k = find_salg(w)) >= 0) { ai = k; last = ALGO; }				/* abbreviations from here on */
+		else if ((k = find_palg(w)) >= 0) { pi = k; last = ALGO; }
+		else if (strlen(w) >= 3 && (k = find_name(w, GRID_NAMES, G_KINDS)) >= 0) gk = k;
+		else if (strlen(w) >= 4 && (k = find_name(w, DATA_NAMES, D_KINDS - 1)) >= 0) { dk = k; last = KIND; }
 	}
 	if (quit) { g_quit = true; return; }
-	if (argc <= 2) {
-		char w[48];
-		lower(w, argv[0], sizeof w);
-		int p = -1;
-		for (int i = 0; i < NGPRESETS; i++) if (!strcmp(w, GPRESETS[i].name)) p = i;
-		if (p >= 0) { cmd_gradient(argc, argv); return; }
+	if (n == 1 || n == 2) {
+		for (int i = 0; i < NGPRESETS; i++)
+			if (!strcmp(ws[0].w, GPRESETS[i].name)) { char * gv[2] = { ws[0].w, ws[1].w }; cmd_gradient(n, gv); return; }
 	}
 	if (help) { cmd_help(0, NULL); return; }
-	if (compare) {
-		if (path || pi >= 0 || gk >= 0) compare_paths();
-		else if (has_t) compare_target(t);
-		else compare_all();
-		return;
-	}
-	if (explain && (ai >= 0 || pi >= 0)) {
+	if (explain && !compare && (ai >= 0 || pi >= 0)) {
 		char * a[1] = { (char *)(ai >= 0 ? SALGS[ai].key : PALGS[pi].key) };
 		cmd_explain(1, a);
 		return;
 	}
-	if (gk >= 0 || pi >= 0 || (path && ai < 0)) {
-		if (gk >= 0) {
-			int w, h;
-			grid_fit(&w, &h);
-			grid_generate(&g_grid, gk, w, h);
-			say(C_OK, "Made a %d×%d %s grid.", g_grid.w, g_grid.h, GRID_NAMES[gk]);
-		}
-		run_path(pi >= 0 ? pi : g_palg, false);
-		return;
+
+	/* the array or the grid first, then whatever runs on it */
+	bool grid = gk >= 0 || pi >= 0 || (path && ai < 0), runs = ai >= 0 || has_t || compare || sort, changed = false;
+	if (!grid && (sized || (dk >= 0 && !(runs && dk == g_arr.kind)))) {	/* an array of that kind can stay */
+		char nb[16], * dv[2];
+		int dn = 0;
+		if (dk >= 0) dv[dn++] = (char *)DATA_NAMES[dk];
+		if (sized) { snprintf(nb, sizeof nb, "%d", count); dv[dn++] = nb; }
+		cmd_data(dn, dv);
+		changed = true;
 	}
-	if (dk >= 0 && ai < 0 && !has_t) {
-		char * a[1] = { (char *)DATA_NAMES[dk] };
-		cmd_data(1, a);
-		return;
+	if (!grid && sort) { cmd_sort(0, NULL); changed = true; }
+	if (gk >= 0) {
+		int w, h;
+		grid_fit(&w, &h);
+		grid_generate(&g_grid, gk, w, h);
+		say(C_OK, "Made a %d×%d %s grid.", g_grid.w, g_grid.h, GRID_NAMES[gk]);
 	}
-	if (ai >= 0 || has_t) {
-		run_array(ai >= 0 ? ai : g_alg, has_t, t, false);
-		return;
+
+	if (compare) {
+		if (path || grid) compare_paths();
+		else if (has_t) compare_target(t);
+		else compare_all();
 	}
-	say(C_TEXT, "I only speak search. Try `binary 42`, `astar on a maze`, `compare all`, `explain jump` or `/help`.");
+	else if (grid) run_path(pi >= 0 ? pi : g_palg, false);
+	else if (ai >= 0 || has_t) run_array(ai >= 0 ? ai : g_alg, has_t, t, false);
+	else if (!changed) say(C_TEXT, "I only speak search. Try `binary 42`, `astar on a maze`, `compare all`, `explain jump` or `/help`.");
 }
 
 /*---- DISPATCH ----------------------------*/
-#define MAX_ARGS	80
-
 static void execute(const char * line) {
 	char buf[INPUT_MAX + 1], * argv[MAX_ARGS];
 	int argc = 0;

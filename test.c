@@ -401,6 +401,178 @@ static void test_commands(void) {
 	end();
 }
 
+static bool same_array(const ARRAY * A) { return A->n == g_arr.n && A->kind == g_arr.kind && !memcmp(A->a, g_arr.a, sizeof(int) * (size_t)A->n); }
+
+static const char * plain(const char * s) {			/* s without escape codes */
+	static char buf[800];
+	size_t n = 0;
+	while (*s) {
+		if (*s == 27) { s = skip_escape(s); continue; }
+		if (n + 1 < sizeof buf) buf[n++] = *s;
+		s++;
+	}
+	buf[n] = 0;
+	return buf;
+}
+
+static void test_requests(void) {
+	begin("plain requests do what they say");
+	start_mark();
+	/* NULL and 0: stays as it was. Ternary search and greedy are the current algorithms */
+	static const struct { const char * ask, * alg, * path, * data, * grid; int n; const char * says; } ASK[] = {
+		{ "binary 42", "binary", NULL, NULL, NULL, 0, "for **42** in 24 sorted" },
+		{ "Can you find 42 for me?", NULL, NULL, NULL, NULL, 0, "**Ternary search** for **42** in 24 sorted" },
+		{ "leftmost binary search for 42", "leftmost", NULL, NULL, NULL, 0, "for **42** in 24 sorted" },
+		{ "binary with a random target", "binary", NULL, NULL, NULL, 0, "(random target)" },
+		{ "binary on skewed data", "binary", NULL, "skewed", NULL, 24, "in 24 skewed values (random target)" },
+		{ "interpolation 42 on uniform data", "interpolation", NULL, "uniform", NULL, 24, "for **42** in 24 uniform" },
+		{ "find the first 42 in dups", "leftmost", NULL, "dups", NULL, 24, "for **42** in 24 dups" },
+		{ "find 42 in skewed data", NULL, NULL, "skewed", NULL, 24, "for **42** in 24 skewed" },
+		{ "binary search on 20 values", "binary", NULL, "sorted", NULL, 20, "in 20 sorted values" },
+		{ "linear on random data", "linear", NULL, "random", NULL, 24, "in 24 random values" },
+		{ "uniform data", NULL, NULL, "uniform", NULL, 24, "Generated 24 uniform" },
+		{ "skewed 30", NULL, NULL, "skewed", NULL, 30, "Generated 30 skewed" },
+		{ "30 uniform values", NULL, NULL, "uniform", NULL, 30, "Generated 30 uniform" },
+		{ "compare all on uniform data", NULL, NULL, "uniform", NULL, 24, "over every target in 24 uniform" },
+		{ "compare 42 on skewed data", NULL, NULL, "skewed", NULL, 24, "searching for **42** in 24 skewed" },
+		{ "compare path on mud", NULL, NULL, NULL, "mud", 0, "Every path search on the" },
+		{ "a star on a maze", NULL, "astar", NULL, "maze", 0, "**A* search** from S to G" },
+		{ "breadth first", NULL, "bfs", NULL, NULL, 0, "**Breadth-first search** from S to G" },
+		{ "uniform cost search", NULL, "dijkstra", NULL, NULL, 0, "**Dijkstra's algorithm** from S to G" },
+		{ "blah", NULL, NULL, NULL, NULL, 0, "I only speak search" },
+	};
+	for (size_t i = 0; i < sizeof ASK / sizeof ASK[0]; i++) {
+		arr_generate(&g_arr, D_SORTED, 24);
+		grid_generate(&g_grid, G_OPEN, 21, 9);
+		g_alg = find_salg("ternary");
+		g_palg = find_palg("greedy");
+		ARRAY before = g_arr;
+		run_cmd(ASK[i].ask);
+		CHECK(!last_bullet_is(C_ERR), "`%s` answered with an error", ASK[i].ask);
+		CHECK(transcript_has(ASK[i].says), "`%s` did not say \"%s\"", ASK[i].ask, ASK[i].says);
+		CHECK(g_alg == find_salg(ASK[i].alg ? ASK[i].alg : "ternary"), "`%s` picked %s", ASK[i].ask, SALGS[g_alg].key);
+		CHECK(g_palg == find_palg(ASK[i].path ? ASK[i].path : "greedy"), "`%s` picked %s", ASK[i].ask, PALGS[g_palg].key);
+		CHECK(!strcmp(GRID_NAMES[g_grid.kind], ASK[i].grid ? ASK[i].grid : "open"), "`%s` made a %s grid", ASK[i].ask, GRID_NAMES[g_grid.kind]);
+		CHECK(ASK[i].data ? !strcmp(DATA_NAMES[g_arr.kind], ASK[i].data) && g_arr.n == ASK[i].n : same_array(&before),
+		      "`%s` gave %d %s values", ASK[i].ask, g_arr.n, DATA_NAMES[g_arr.kind]);
+	}
+	arr_generate(&g_arr, D_SORTED, 24);
+	for (int i = 0; i < NSALGS + NPALGS; i++) {					/* every search by its full name */
+		const char * name = i < NSALGS ? SALGS[i].name : PALGS[i - NSALGS].name;
+		char ask[80], want[80];
+		ARRAY before = g_arr;
+		run_cmd(name);
+		CHECK((i < NSALGS ? g_alg == i : g_palg == i - NSALGS) && same_array(&before), "`%s` ran something else", name);
+		snprintf(ask, sizeof ask, "explain %s", name);
+		snprintf(want, sizeof want, "**%s.**", name);
+		run_cmd(ask);
+		CHECK(transcript_has(want), "`%s` explained something else", ask);
+	}
+	arr_generate(&g_arr, D_RANDOM, 20);
+	ARRAY sorted = g_arr;
+	arr_sort(&sorted);
+	run_cmd("sort the array");
+	CHECK(!memcmp(sorted.a, g_arr.a, sizeof(int) * 20) && g_arr.n == 20, "\"sort the array\" replaced it");
+	run_cmd("Magma reverse");
+	CHECK(!strcmp(g_grad_name, "magma") && g_grad_rev, "\"Magma reverse\" gave %s", g_grad_name);
+	grad_use_preset(0);
+	ui_clear();
+	end();
+}
+
+static void test_data_command(void) {
+	begin("your own values, seeds and the help table");
+	start_mark();
+	arr_generate(&g_arr, D_SORTED, 24);
+	ARRAY before = g_arr;
+	static const char * REFUSED[] = { "/data 7 oops", "/data 5 20000 3", "/data skewed 99999" };
+	for (int i = 0; i < 3; i++) {
+		run_cmd(REFUSED[i]);
+		CHECK(last_bullet_is(C_ERR) && same_array(&before), "`%s` should be an error that changes nothing", REFUSED[i]);
+	}
+	CHECK(transcript_has("out of range"), "99999 was not reported as out of range");
+	run_cmd("/data 1000 2000 -9999");
+	CHECK(g_arr.n == 3 && g_arr.a[0] == 1000 && g_arr.a[1] == 2000 && g_arr.a[2] == -9999, "your own values were changed");
+	run_cmd("/find 2000");
+	run_cmd("/run linear 2000");
+	CHECK(last_bullet_is(C_OK) && transcript_has("index 1"), "2000 was not found");
+
+	char line[INPUT_MAX + 1] = "/data";
+	for (int i = 0; i < 90; i++) strcat(line, i % 2 ? " 3" : " 8");
+	run_cmd(line);
+	CHECK(g_arr.n == 32 && transcript_has("first 32 of your 90 values: no more fit the window"), "%d of 90 values loaded without a word", g_arr.n);
+	int cols = g_cols;
+	g_cols = 300;
+	run_cmd(line);
+	CHECK(g_arr.n == MAX_N && transcript_has("first 64 of your 90 values: the array holds no more"), "%d of 90 values loaded", g_arr.n);
+	g_cols = cols;
+
+	run_cmd("/data 1 5000");									/* 5000 absent values: all of the range counts */
+	run_cmd("/compare");
+	CHECK(transcript_has("a sample of 295 absent ones between 0 and 5001"), "the sample of absent values is not spread out");
+
+	run_cmd("/seed 54321");
+	CHECK(last_bullet_is(C_OK) && transcript_has("54321"), "`/seed 54321` was refused");
+	run_cmd("/seed 2147483647");
+	CHECK(last_bullet_is(C_OK), "the largest seed was refused");
+	static const char * NOSEED[] = { "/seed 2147483648", "/seed 99999999999999999999", "/seed -1", "/seed 4x" };
+	for (int i = 0; i < 4; i++) { run_cmd(NOSEED[i]); CHECK(last_bullet_is(C_ERR), "`%s` should be an error", NOSEED[i]); }
+
+	run_cmd("/help");
+	int rows = 0;
+	for (int b = 0; b < g_nblocks; b++)
+		for (int i = 0; i < g_blocks[b].raw.n && i < NCMDS; i++) {
+			char s[800];
+			snprintf(s, sizeof s, "%s", plain(g_blocks[b].raw.v[i]));
+			char * d = strstr(s, CMDS[i].desc);
+			CHECK(d != NULL, "/help: no description for %s", CMDS[i].name);
+			if (d) { *d = 0; CHECK(vis_width(s) == 34, "/help: the text for %s starts in column %d", CMDS[i].name, vis_width(s)); }
+			rows++;
+		}
+	CHECK(rows == NCMDS, "/help lists %d of %d commands", rows, NCMDS);
+	ui_clear();
+	end();
+}
+
+/* the few control codes dyn_write() uses, played on a small screen */
+static void play_codes(char scr[][40], int rows, const char * s) {
+	int y = 0, x = 0;
+	while (*s) {
+		if (*s == 27) {
+			s = skip_escape(s);
+			if (s[-1] == 'B') y++;
+			if (s[-1] == 'K' || s[-1] == 'J') scr[y][x] = 0;
+			if (s[-1] == 'J') for (int r = y + 1; r < rows; r++) scr[r][0] = 0;
+			continue;
+		}
+		if (*s == '\r') x = 0;
+		else if (*s == '\n') y++;
+		else { bool end = !scr[y][x]; scr[y][x++] = *s; if (end) scr[y][x] = 0; }
+		s++;
+	}
+}
+
+static void test_screen_updates(void) {
+	begin("screen updates leave exactly the new lines");
+	start_mark();
+	static const char * WORDS[] = { "", "? for shortcuts", "/explain  How an algorithm works", "/exit" };
+	for (int round = 0; round < 3000; round++) {
+		LINES was = {0}, now = {0};
+		SB o = {0};
+		char scr[12][40] = {{0}};
+		int have = 1 + rng_int(8), n = 1 + rng_int(8);
+		for (int i = 0; i < have; i++) { lines_add(&was, WORDS[rng_int(4)]); strcpy(scr[i], was.v[i]); }
+		for (int i = 0; i < n; i++) lines_add(&now, i < have && rng_int(3) ? was.v[i] : WORDS[rng_int(4)]);
+		dyn_write(&o, &now, &was, have);
+		play_codes(scr, 12, sb_str(&o));
+		bool ok = true;
+		for (int i = 0; i < 12; i++) if (strcmp(scr[i], i < n ? now.v[i] : "")) ok = false;
+		CHECK(ok, "%d lines drawn over %d: something is missing or left over", n, have);
+		lines_free(&was); lines_free(&now); sb_free(&o);
+	}
+	end();
+}
+
 int main(int argc, char ** argv) {
 	unsigned long long seed = argc > 1 ? strtoull(argv[1], NULL, 10) : (unsigned long long)time(NULL) % 100000;
 	(void)term_start;					/* the interactive parts are not tested here */
@@ -421,6 +593,9 @@ int main(int argc, char ** argv) {
 	test_paths();
 	test_rendering();
 	test_gradients();
+	test_screen_updates();
+	test_requests();
+	test_data_command();
 	test_commands();
 	printf("\n%d checks, %d failures\n", g_checks, g_failures);
 	return g_failures ? 1 : 0;

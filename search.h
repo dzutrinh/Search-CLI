@@ -335,7 +335,7 @@ static const SALG SALGS[] = {
 	  "At most ⌊log₂ n⌋ + 1 probes.",
 	  { "lo ← 0, hi ← n − 1", "while lo ≤ hi:", "    mid ← (lo + hi) / 2", "    if a[mid] = t: return mid",
 	    "    if a[mid] < t: lo ← mid + 1", "    else:          hi ← mid − 1", "return −1" } },
-	{ "leftmost", " lower lowerbound lower_bound first ", "Leftmost binary search", s_leftmost, true,
+	{ "leftmost", " lower lowerbound lower_bound first leftmostbinary ", "Leftmost binary search", s_leftmost, true,
 	  "O(log n)", "O(log n)", "O(log n)", "Narrowing",
 	  "Binary search that never stops early: it narrows to the first position whose value is ≥ the target, so with duplicates it returns the first copy.",
 	  "Always about log₂ n probes, hit or miss. Try it on `/data dups`.",
